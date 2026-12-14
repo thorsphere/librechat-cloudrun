@@ -10,17 +10,21 @@ Stateless LibreChat deployment setup optimized for Google Cloud Run with externa
 
 ---
 
-This repository deploys LibreChat on Google Cloud Run. The image is rebuilt from a pinned upstream
-tag, `librechat.yaml` is baked in at build time, and the six required secrets
-are injected from GCP Secret Manager at deploy time. No secret 
-touches git or the image. Users and conversations live in MongoDB Atlas, so
-instances are disposable and deploys are push-to-`main` via GitHub Actions.
+Deploy LibreChat on Google Cloud Run with MongoDB Atlas for persistent state
+and OpenRouter for model access. Cloud Build builds the image from a pinned
+upstream release and bakes in `librechat.yaml`. Cloud Run reads the six app
+secrets from Secret Manager when an instance starts; keep their values out of
+Git and the build context.
+
+[Prerequisites](#prerequisites) · [One-time setup](#one-time-setup) ·
+[First deployment](#first-deployment) · [Day-2 operations](#day-2-operations) ·
+[Atlas network hardening](#hardening-static-egress-to-mongodb-atlas)
 
 ---
 
 ## Features
 
-- **Pinned, reproducible image**: multi-stage `Dockerfile` builds a fixed
+- **Pinned LibreChat release**: multi-stage `Dockerfile` builds a fixed
   LibreChat release (`ARG LIBRECHAT_VERSION`); lean runtime image with pruned
   `node_modules` and jemalloc.
 - **Cloud Run-native runtime**: `HOST=0.0.0.0`, `/health` startup probe, and
@@ -33,7 +37,7 @@ instances are disposable and deploys are push-to-`main` via GitHub Actions.
 - **Push-to-deploy CI/CD**: GitHub Actions builds via Cloud Build and deploys
   to Cloud Run on relevant pushes, authenticated through Workload Identity
   Federation; doc-only changes do not trigger a run.
-- **One script, local and CI**:`scripts/deploy.sh` does the same build and
+- **One script, local and CI**: `scripts/deploy.sh` does the same build and
   deploy from a local machine or from the workflow.
 - **OpenRouter out of the box**: `librechat.yaml` ships a configured OpenRouter
   endpoint and default models.
@@ -87,7 +91,7 @@ Everything the deployment needs, in one place. **Actions** values live in the Gi
 | Name | Value |
 |---|---|
 | `GOOGLE_WORKLOAD_PROVIDER` | `projects/${PROJECT_NUM}/locations/global/workloadIdentityPools/github-actions/providers/github` |
-| `GOOGLE_SERVICE_ACCOUNT` | `github-actions-deployer@thorsphere-ai-prd.iam.gserviceaccount.com` |
+| `GOOGLE_SERVICE_ACCOUNT` | `github-actions-deployer@${GOOGLE_PROJECT_ID}.iam.gserviceaccount.com` |
 | `GOOGLE_PROJECT_ID` | your GCP project id |
 | `GOOGLE_REGION` | e.g. `us-central1` |
 
@@ -98,7 +102,9 @@ Everything the deployment needs, in one place. **Actions** values live in the Gi
 
 ### Cloud Run — runtime env vars (Secret Manager)
 
-`scripts/deploy.sh` attaches these to the service as env vars; create the secrets per step 4. LibreChat requires exactly these six. Everything else has working defaults. Secret Manager names carry a `librechat-` prefix. They are project-scoped, so the prefix keeps them unambiguous if other services share the project (env var names are fixed by LibreChat and stay unprefixed):
+`scripts/deploy.sh` maps these six secrets to runtime env vars. Create them in
+[step 4](#4-secret-manager-the-6-app-secrets). Secret Manager names use the
+project-scoped `librechat-` prefix; LibreChat's env var names stay unprefixed.
 
 | Env var | Secret name | Content |
 |---|---|---|
@@ -109,7 +115,11 @@ Everything the deployment needs, in one place. **Actions** values live in the Gi
 | `JWT_SECRET` | `librechat-jwt-secret` | `openssl rand -hex 32` |
 | `JWT_REFRESH_SECRET` | `librechat-jwt-refresh-secret` | `openssl rand -hex 32` |
 
-Need another LibreChat env var (e.g. `ALLOW_REGISTRATION`, `SESSION_EXPIRY`)? Add it to the `--set-secrets` list in `scripts/deploy.sh` (or `--update-env-vars` for non-secrets) and redeploy — no image change needed.
+For additional runtime settings, use `gcloud run services update` with
+`--update-env-vars` for plain values or `--update-secrets` for Secret Manager
+references. Neither requires a rebuild. Add any extra secret mappings that
+must survive scripted deploys to `--set-secrets` in `scripts/deploy.sh`, which
+replaces the service's secret mappings on each deploy.
 
 ### Baked into the image (Dockerfile `ENV`)
 
@@ -144,7 +154,8 @@ Need another LibreChat env var (e.g. `ALLOW_REGISTRATION`, `SESSION_EXPIRY`)? Ad
     gcloud config set project your-gcp-project
     ```
 
-  - **GCP Console (fully manual)**: no tooling beyond a browser. Each setup
+  - **GCP Console (manual)**: use the browser for cloud setup and generate
+    secret values locally with `openssl`. Each setup
     step that shows `gcloud` commands also has an **"Or manually in the GCP
     Console"** walkthrough right below it, follow those instead. Two numbers
     appear throughout the console steps: the **project id** and the **project
@@ -152,7 +163,7 @@ Need another LibreChat env var (e.g. `ALLOW_REGISTRATION`, `SESSION_EXPIRY`)? Ad
     also be done without `gcloud` by pushing to `main` and letting GitHub
     Actions run it.
 
-- Your MongoDB Atlas cluster (done) and OpenRouter API key.
+- A MongoDB Atlas cluster and an OpenRouter API key.
 - This repository pushed to GitHub (needed for the CI deploy path).
 
 CLI users: set these once per shell; the commands below use them (console
@@ -169,26 +180,26 @@ export PROJECT_NUM=$(gcloud projects describe "$GOOGLE_PROJECT_ID" --format='val
 
 ## One-time setup
 
-### 1. MongoDB Atlas (finish)
+### 1. MongoDB Atlas
 
-1. **Database user**: *Database Access → Add New Database User* → password auth, built-in role **"Read and write to any database"** (or `readWrite` limited to the `librechat` database).
-2. **Network access**: *Network Access → IP Access List* → allow **`0.0.0.0/0`** — Cloud Run's egress IPs are dynamic. (Harden later with Direct VPC Egress + Cloud NAT for fixed egress IPs — see [Hardening: private egress to MongoDB Atlas](#hardening-private-egress-to-mongodb-atlas).)
+1. **Database user**: *Database Access → Add New Database User* → password auth. Grant `readWrite` on the `librechat` database only.
+2. **Network access**: Cloud Run's default egress IPs are dynamic. For production, set up [static egress](#hardening-static-egress-to-mongodb-atlas) and allow-list only the reserved IP. For a temporary test without static egress, *Network Access → IP Access List* can allow `0.0.0.0/0`, which exposes the Atlas endpoint to the internet. Remove that entry once static egress is working.
 3. **Final connection string** — append the database name and URL-encode the password (`@`→`%40`, `/`→`%2F`, `#`→`%23`, `+`→`%2B`):
 
    ```
-   mongodb+srv://USER:PASS@librechat.hvqkthn.mongodb.net/librechat
+  mongodb+srv://USER:PASS@YOUR_CLUSTER.mongodb.net/librechat
    ```
 
    Without the `/librechat` path, Mongoose silently falls back to a database named `test`.
 
 > **The M0 free tier is sufficient.**
-> 
+>
 > Database users and IP access lists are
 > project-level security features available on *every* tier — the free cluster's
 > missing "configuration" options (fixed 512 MB storage, no backups, no VPC
 > peering) don't affect this setup. Only true private connectivity (VPC Peering
 > / PrivateLink) needs a paid tier (M10+); the Direct VPC Egress + Cloud NAT
-> option in [Hardening](#hardening-private-egress-to-mongodb-atlas) works on any
+> option in [Hardening](#hardening-static-egress-to-mongodb-atlas) works on any
 > tier (allow-list the NAT's static IPs instead of `0.0.0.0/0`).
 
 ### 2. Enable the APIs
@@ -222,9 +233,13 @@ on the project, a greyed-out **Enable** button means missing permission.)
 gcloud artifacts repositories create librechat \
   --repository-format=docker --location "$GOOGLE_REGION" --project "$GOOGLE_PROJECT_ID"
 
-# Cloud Build pushes the image; give its runtime SA write access
-gcloud projects add-iam-policy-binding "$GOOGLE_PROJECT_ID" \
-  --member="serviceAccount:${PROJECT_NUM}@cloudbuild.gserviceaccount.com" \
+# Use the same Cloud Build region as builds submit (global unless builds/region is configured).
+gcloud builds get-default-service-account --project "$GOOGLE_PROJECT_ID"
+
+# Replace BUILD_SA with the email printed above.
+gcloud artifacts repositories add-iam-policy-binding librechat \
+  --project "$GOOGLE_PROJECT_ID" --location "$GOOGLE_REGION" \
+  --member="serviceAccount:BUILD_SA" \
   --role="roles/artifactregistry.writer"
 ```
 
@@ -238,20 +253,15 @@ select the project, click **+ CREATE REPOSITORY**, and set:
 - Location type: **Region** — the same region as `GOOGLE_REGION` (e.g. `us-central1`)
 - Mode: **Standard**; encryption: Google-managed (both are defaults)
 
-**Grant Cloud Build push access**: open *IAM & Admin → IAM*,
-find the Cloud Build service account `PROJECT_NUM@cloudbuild.gserviceaccount.com`
-(it exists once the Cloud Build API from step 2 is enabled; `PROJECT_NUM` is
-your numeric project number), click the pencil → **Add another role** →
-search **Artifact Registry Writer** → **Save**.
+**Grant Cloud Build push access**: identify the default build service account
+under *Cloud Build → Settings*. In *Artifact Registry*, open the `librechat`
+repository and grant that account **Artifact Registry Writer** on the repository.
 
-> **Can't find the Cloud Build service account?**
->
-> The IAM page hides Google-provided role grants by default, tick
-> **"Include Google-provided role grants"** in the filter row. You need the
-> **"Legacy Cloud Build Service Account"** (`PROJECT_NUM@cloudbuild.gserviceaccount.com`,
-> still the default build executor), *not* **"Cloud Build
-> Service Agent"** (`service-PROJECT_NUM@gcp-sa-cloudbuild.iam.gserviceaccount.com`),
-> that one is Google's API service agent and never pushes images.
+> Depending on project and organization settings, Cloud Build can use the
+> Compute Engine default service account or the legacy Cloud Build service
+> account. Don't grant the role to the Cloud Build **service agent**. If the
+> build account lacks access to source or logs, see
+> [Cloud Build's service account setup guide](https://cloud.google.com/build/docs/securing-builds/configure-access-for-cloud-build-service-account).
 
 > **Cost tip with cleanup policies:**
 >
@@ -283,8 +293,11 @@ create_secret() {
   printf '%s' "$2" | gcloud secrets versions add "$1" --data-file=- --project "$GOOGLE_PROJECT_ID"
 }
 
-create_secret librechat-mongo-uri          'mongodb+srv://USER:PASS@librechat.hvqkthn.mongodb.net/librechat'
-create_secret librechat-openrouter-api-key 'sk-or-...'
+read -r -s -p 'MongoDB Atlas URI: ' mongo_uri; printf '\n'
+read -r -s -p 'OpenRouter API key: ' openrouter_key; printf '\n'
+create_secret librechat-mongo-uri          "$mongo_uri"
+create_secret librechat-openrouter-api-key "$openrouter_key"
+unset mongo_uri openrouter_key
 create_secret librechat-creds-key          "$(openssl rand -hex 32)"
 create_secret librechat-creds-iv           "$(openssl rand -hex 16)"
 create_secret librechat-jwt-secret         "$(openssl rand -hex 32)"
@@ -353,12 +366,22 @@ gcloud iam service-accounts add-iam-policy-binding "$DEPLOYER_SA" \
   --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUM}/locations/global/workloadIdentityPools/github-actions/attribute.repository/OWNER/REPO"
 
 # 5c. What the deployer may do
-for role in roles/run.admin roles/artifactregistry.writer \
-            roles/cloudbuild.builds.editor roles/secretmanager.secretAccessor \
-            roles/iam.serviceAccountUser; do
+for role in roles/run.admin roles/cloudbuild.builds.editor \
+            roles/serviceusage.serviceUsageConsumer roles/storage.admin; do
   gcloud projects add-iam-policy-binding "$GOOGLE_PROJECT_ID" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="$role"
 done
+
+# Allow the deployer to read the image being deployed.
+gcloud artifacts repositories add-iam-policy-binding librechat \
+  --project "$GOOGLE_PROJECT_ID" --location "$GOOGLE_REGION" \
+  --member="serviceAccount:${DEPLOYER_SA}" --role="roles/artifactregistry.reader"
+
+# Allow the deployer to attach the default Cloud Run runtime identity.
+gcloud iam service-accounts add-iam-policy-binding \
+  "${PROJECT_NUM}-compute@developer.gserviceaccount.com" \
+  --project "$GOOGLE_PROJECT_ID" --role="roles/iam.serviceAccountUser" \
+  --member="serviceAccount:${DEPLOYER_SA}"
 ```
 
 Or manually in the **GCP Console** — three parts:
@@ -380,7 +403,7 @@ IAM conditions or bindings later, so keep the full standard set — `actor` and
 
 **5b. Deployer SA + impersonation** — open *IAM & Admin → Service Accounts* →
 **CREATE SERVICE ACCOUNT** (ID `github-actions-deployer`; skip the optional role
-grants in the wizard — 5c adds them). Then on the new account's *Principles with access* tab →
+grants in the wizard — 5c adds them). Then on the new account's *Principals with access* tab →
 **+ GRANT ACCESS** → paste the principal
 `principalSet://iam.googleapis.com/projects/${PROJECT_NUM}/locations/global/workloadIdentityPools/github-actions/attribute.repository/OWNER/REPO`
 and pick role **Workload Identity User** → **SAVE**.
@@ -389,35 +412,33 @@ and pick role **Workload Identity User** → **SAVE**.
 bindings, so `github-actions-deployer@${GOOGLE_PROJECT_ID}.iam.gserviceaccount.com`
 does not appear in the principal list yet — expected. Click **+ GRANT ACCESS**
 (no need to find the account): paste the email into *New principals*, it
-resolves although it is not listed, then add all seven roles → **SAVE**:
-**Cloud Run Admin**, **Artifact Registry Writer**, **Cloud Build Editor**,
-**Secret Manager Secret Accessor**, **Service Account User**, **Service Usage
-Admin**, **Storage Admin**. From then on the account shows up in the IAM list
-(pencil → *Edit principal* for later changes).
+resolves although it is not listed, then grant **Cloud Run Admin**, **Cloud
+Build Editor**, **Service Usage Consumer**, and **Storage Admin**. In Artifact
+Registry, grant the deployer **Artifact Registry Reader** on the `librechat`
+repository. Then open the Cloud Run runtime account in *IAM & Admin → Service
+Accounts* and grant the deployer **Service Account User** on that account.
 
 > **Role cheat-sheet** (which role does what):
 >
 > | Role | Needed for |
 > |---|---|
 > | Cloud Run Admin | `gcloud run deploy` + service describe |
-> | Artifact Registry Writer | push/pull images in the repo |
+> | Artifact Registry Reader | read the image being deployed |
 > | Cloud Build Editor | `gcloud builds submit` (starts the build) |
-> | Service Usage Admin | use project services in API calls (`serviceusage.services.use`) |
-> | Storage Admin | upload the build source to the `PROJECT_ID_cloudbuild` staging bucket |
-> | Secret Manager Secret Accessor | attach the six secrets to the service |
+> | Service Usage Consumer | use enabled project services (`serviceusage.services.use`) |
+> | Storage Admin | bootstrap the default Cloud Build staging bucket and upload source |
 > | Service Account User | deploy with the runtime service account |
 >
-> Storage Admin + Service Usage Admin are required: `gcloud builds
-> submit` uploads the source tarball to `gs://PROJECT_ID_cloudbuild` as the
-> *deployer* SA, and a bare **Cloud Build Editor** cannot write that bucket.
-> The run fails with *"forbidden from accessing the bucket
-> [PROJECT_ID_cloudbuild]"* before any build starts. Editor on the Cloud Build
-> service account does **not** cover this (that account only acts *inside* the
-> build).
+> `gcloud builds submit` uploads the source as the *deployer* account, not the
+> build account. If the default staging bucket already exists, prefer scoped
+> access to the required Cloud Build buckets over project-wide Storage Admin.
+> The build account pushes the image (step 3); the runtime account reads the
+> secret values (step 4). Neither requires granting the deployer direct
+> access to the secret values or Artifact Registry write access.
 
 Note: the *Service Accounts* page's permissions control access **to** the SA
-(who may impersonate it), not project roles **for** it. The seven roles above
-are project-level and must be granted on the IAM page.
+(who may impersonate it), not project roles **for** it. Grant project-level
+roles on the IAM page and account-level roles on the target service account.
 
 ### 6. GitHub repository configuration
 
@@ -426,7 +447,7 @@ are project-level and must be granted on the IAM page.
 | Variable | Value |
 |---|---|
 | `GOOGLE_WORKLOAD_PROVIDER` | `projects/${PROJECT_NUM}/locations/global/workloadIdentityPools/github-actions/providers/github` |
-| `GOOGLE_SERVICE_ACCOUNT` | `github-actions-deployer@thorsphere-ai-prd.iam.gserviceaccount.com` |
+| `GOOGLE_SERVICE_ACCOUNT` | `github-actions-deployer@${GOOGLE_PROJECT_ID}.iam.gserviceaccount.com` |
 | `GOOGLE_PROJECT_ID` | your project id |
 | `GOOGLE_REGION` | `us-central1` (or your region) |
 
@@ -434,29 +455,44 @@ are project-level and must be granted on the IAM page.
 
 ## First deployment
 
+If the new service must reach Atlas only through a static IP, follow the
+[initial deployment with static egress](#3-attach-the-vpc-to-the-cloud-run-service)
+instructions before deploying.
+
 Either run the script by hand:
 
 ```bash
 ./scripts/deploy.sh
 ```
 
-or just `git push` to `main` — the workflow builds the image and deploys whenever `Dockerfile`, `librechat.yaml`, `cloudbuild.yaml`, `scripts/**` or the workflow itself changes. Doc-only changes (e.g. `README.md`) never trigger a run; to deploy without changing code, use the **Run workflow** button on the Actions tab (`workflow_dispatch`). CI needs all of steps 1–6 complete (roles, secrets, repo variables) — run `./scripts/deploy.sh` locally first if you want to validate the setup outside CI.
+or push to `main` with a change to `Dockerfile`, `librechat.yaml`,
+`cloudbuild.yaml`, `scripts/**`, or the deploy workflow. After completing
+steps 1–6, use **Actions → deploy → Run workflow** to deploy without a matching
+push. A README-only push does not deploy. Both deployment paths build an image
+and deploy to the live Cloud Run service; neither is a dry run.
 
 When it finishes:
 
-1. Open the Cloud Run URL (`gcloud run services describe librechat --region "$GOOGLE_REGION" --format='value(status.url)'`).
-2. **Open registration** — it is closed unless `ALLOW_REGISTRATION=true` is
-   set (no rebuild; the new revision is live within seconds):
+1. Open the URL printed by `scripts/deploy.sh` (in the Actions log for CI).
+  The script allows unauthenticated Cloud Run access; LibreChat handles user
+  sign-in.
+2. **Open registration only while creating the first account.** Set
+  `ALLOW_REGISTRATION=true` in the Cloud Run container's environment variables
+  (a new revision, no rebuild), or run:
 
    ```bash
-   gcloud run services update librechat --region "$GOOGLE_REGION" --update-env-vars ALLOW_REGISTRATION=true
+   gcloud run services update librechat --project "$GOOGLE_PROJECT_ID" \
+     --region "$GOOGLE_REGION" --update-env-vars ALLOW_REGISTRATION=true
    ```
 
 3. **Register — the first account becomes the admin.**
-4. **Close registration again** (while it is open, anyone can sign up):
+4. **Close registration immediately** by setting `ALLOW_REGISTRATION=false`
+  in the same place. While registration is open, anyone who can reach the URL
+  can sign up, so run these steps before sharing it:
 
    ```bash
-   gcloud run services update librechat --region "$GOOGLE_REGION" --update-env-vars ALLOW_REGISTRATION=false
+   gcloud run services update librechat --project "$GOOGLE_PROJECT_ID" \
+     --region "$GOOGLE_REGION" --update-env-vars ALLOW_REGISTRATION=false
    ```
 
 5. Pick the *OpenRouter* endpoint; the default models come from `librechat.yaml`.
@@ -468,10 +504,17 @@ When it finishes:
 **Rotate the OpenRouter key** — no rebuild needed:
 
 ```bash
-printf '%s' 'sk-or-new-key' | gcloud secrets versions add librechat-openrouter-api-key --data-file=- --project "$GOOGLE_PROJECT_ID"
-gcloud run services update librechat --region "$GOOGLE_REGION" \
+read -r -s -p 'New OpenRouter API key: ' openrouter_key; printf '\n'
+printf '%s' "$openrouter_key" | gcloud secrets versions add librechat-openrouter-api-key --data-file=- --project "$GOOGLE_PROJECT_ID"
+unset openrouter_key
+gcloud run services update librechat --project "$GOOGLE_PROJECT_ID" \
+  --region "$GOOGLE_REGION" --revision-suffix="key-$(date -u +%Y%m%d%H%M%S)" \
   --update-secrets=OPENROUTER_API_KEY=librechat-openrouter-api-key:latest
 ```
+
+Cloud Run reads `:latest` when each instance starts; already-running
+instances do not pick up changes. Verify the new revision is serving traffic
+and can call OpenRouter before revoking the old key.
 
 **Add another user** — repeat the open → sign up → close registration pair
 from *First deployment*; it flips on the next revision within seconds.
@@ -489,10 +532,12 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 
 ---
 
-## Hardening: private egress to MongoDB Atlas
+<a id="hardening-private-egress-to-mongodb-atlas"></a>
 
-The default setup allow-lists `0.0.0.0/0` in Atlas (step 1.2) because Cloud Run's
-egress IPs are dynamic. To shrink the allow-list to a single fixed IP, route the
+## Hardening: static egress to MongoDB Atlas
+
+Cloud Run's default egress IPs are dynamic. To restrict Atlas's allow-list to
+a single fixed IP, route the
 container's traffic through your own VPC with **Direct VPC Egress** and a
 **Cloud NAT** that owns a static IP:
 
@@ -543,7 +588,7 @@ gcloud compute networks subnets create librechat-egress \
 ```
 
 Or manually in the **GCP Console**: *VPC network → VPC networks → CREATE VPC
-NETWORK* (custom mode) called `librechat-vpc-network`→ add one subnet named `librechat-egress` in
+NETWORK* (custom mode) called `librechat-vpc` → add one subnet named `librechat-egress` in
 `GOOGLE_REGION` with an unused private range (e.g. `10.0.0.0/24`).
 
 ### 2. Static IP + Cloud NAT
@@ -590,10 +635,13 @@ Or manually in the **GCP Console**: *Cloud Run → Services → librechat →
 Networking* tab → *Connect to a VPC for outbound traffic* → *Network* the VPC
 from step 1, *Traffic routing* **Route all traffic to the VPC** → deploy the revision.
 
-No `scripts/deploy.sh` change: the VPC attachment is a property of the service
-and survives future `gcloud run deploy` runs (local or CI). Side effect: **all**
-container egress, including the OpenRouter API calls, now flows through the
-NAT; that works fine, it just no longer uses Google's default egress path.
+For a **new service** that must use static egress from the start, first
+allow-list the reserved IP in Atlas (step 4). For the initial deploy, run a
+local copy of `scripts/deploy.sh` from `scripts/` with
+`--network=librechat-vpc --subnet=librechat-egress --vpc-egress=all-traffic`
+added to its `gcloud run deploy` command. The VPC attachment persists on
+subsequent deploys, so there is no need to commit that change. **All** container
+egress, including OpenRouter API calls, now goes through Cloud NAT.
 
 ### 4. Tighten the Atlas allow-list
 
@@ -608,7 +656,7 @@ allow-list too.
 
 ### Costs & caveats
 
-- **Direct VPC Egress itself has no hourly charge** What remains
+- **Direct VPC Egress itself has no hourly charge.** What remains
   are Cloud NAT gateway and per-GiB processing fees and the static IP.
 - The NAT becomes a dependency of every DB connection: if it or the VPC
   attachment is misconfigured, revisions fail the startup probe with the
@@ -635,10 +683,10 @@ allow-list too.
   image, so any config or model change triggers the full Cloud Build
   (~20–25 minutes cold; `cloudbuild.yaml` configures no layer caching). Only
   secret and env-var changes are fast (new revision within seconds).
-- **MongoDB Atlas is internet-reachable in the default setup**: the initial
-  `0.0.0.0/0` allow-list (step 1.2) exposes the Atlas endpoint to the whole
-  internet; TLS and strong passwords still apply. The
-  [Hardening](#hardening-private-egress-to-mongodb-atlas) section shrinks this
+- **The Atlas test setup allows connections from any IP**: the optional
+  `0.0.0.0/0` entry exposes the Atlas endpoint to the whole internet; TLS and
+  authentication still apply. The
+  [hardening steps](#hardening-static-egress-to-mongodb-atlas) restrict access
   to one static IP, but only Atlas M10+ offers truly private connectivity.
 - **Single region, extra egress dependency**: one Cloud Run service in one
   region; no multi-region failover. After *Hardening*, the Cloud NAT is an
@@ -652,21 +700,15 @@ allow-list too.
 
 ## ⚖️ License & Commercial Usage
 
-Copyright (c) 2026 thorsphere. All rights reserved.
+Required Notice: Copyright (c) 2026 thorsphere (https://thorsphere.com)
 
-This project is licensed under the **Functional Source License v1.1 (FSL-1.1-ALv2)**. 
-
-* The use, modification, and redistribution of this Go package is completely free for private, educational, non-commercial, and internal purposes. 
-* If you are a company or institution looking to use this package in a commercial product, service, or business environment, you must secure a commercial license.
-* Each version of this software automatically converts to the fully open-source Apache License, Version 2.0 on the second anniversary of its release.
-
-For full details, please see the [LICENSE](LICENSE.md) file.
+This project is publicly available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md) (`PolyForm-Noncommercial-1.0.0`). That license permits noncommercial purposes and certain uses by qualifying organizations. If your intended use is not permitted by the public license, contact thorsphere for a separate license.
 
 ### 💼 Commercial Licensing & Inquiries
 
-To purchase a commercial license or discuss support options, please reach out directly:
+To purchase a commercial license or discuss custom terms, please reach out directly:
 
-* 📩 **Contact:** business at thorsphere dot com
-* 💬 **Response Time:** Usually within a couple of business days.
+- 📩 **Contact:** business at thorsphere dot com
+- 💬 **Response Time:** Usually within a couple of business days.
 
 *Please include your company name and a brief overview of your use case so I can provide the right licensing details.*
