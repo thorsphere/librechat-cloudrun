@@ -12,7 +12,8 @@
     },
     "vscode": {
       "extensions": [
-        "googlecloudtools.cloudcode"
+        "googlecloudtools.cloudcode",
+        "GitHub.vscode-github-actions"
       ],
       "settings": {
         "git.autofetch": true
