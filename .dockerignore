@@ -1,11 +1,4 @@
-# Build context hygiene — the image is built from a pinned LibreChat clone,
-# nothing from this repo is copied in.
-.git
-.github
-.devcontainer
-scripts
-*.md
-Dockerfile
-.dockerignore
-cloudbuild.yaml
-.gitignore
+# Exclude local files by default, including .env files used for runtime testing.
+**
+# The Dockerfile clones LibreChat upstream and copies only this local config.
+!librechat.yaml
