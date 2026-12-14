@@ -1,6 +1,8 @@
-# Copyright (c) 2026 thorsphere.
-# All Rights Reserved. Use is governed by the Functional Source License v1.1
-# (FSL-1.1-ALv2) that can be found in the LICENSE file.
+# Required Notice: Copyright (c) 2026 thorsphere (https://thorsphere.com)
+#
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Use is governed by the PolyForm Noncommercial License 1.0.0 that can be
+# found in the LICENSE.md file. Any use not permitted by the license requires a separate license.
 #
 # LibreChat custom configuration for the Cloud Run deployment.
 # Full reference: https://www.librechat.ai/docs/configuration/librechat_yaml
@@ -43,14 +45,12 @@ endpoints:
       baseURL: "https://openrouter.ai/api/v1"
       models:
         default:
-          - "google/gemini-3.8-flash"
           - "google/gemini-4-hydrogen"
           - "google/gemini-4-neon"
-          - "google/gemini-4-argon"
           - "google/gemini-4-carbon"
           - "openai/gpt-6.1-terra"
           - "openai/gpt-6.2-sol"
-          - "openai/gpt-6.2-astra"
+          - "openai/gpt-6.3-astra"
           - "anthropic/claude-sonnet-5.5"
           - "anthropic/claude-opus-5.5"
           - "anthropic/claude-fable-5.2"
@@ -95,11 +95,11 @@ modelSpecs:
       preset:
         endpoint: "OpenRouter"
         model: "openai/gpt-6.2-sol"
-    - name: "gpt-6.2-astra"
-      label: "GPT 6.2 Astra"
+    - name: "gpt-6.3-astra"
+      label: "GPT 6.3 Astra"
       preset:
         endpoint: "OpenRouter"
-        model: "openai/gpt-6.2-astra"
+        model: "openai/gpt-6.3-astra"
     - name: "claude-sonnet-5.5"
       label: "Claude Sonnet 5.5"
       preset:
