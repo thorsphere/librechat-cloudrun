@@ -56,11 +56,13 @@ When generating code, refactoring, or planning tasks, you MUST adhere to these t
   trust boundary is the WIF attribute condition pinning the repo).
 - **Secret names are a cross-file contract:** `librechat-mongo-uri`,
   `librechat-openrouter-api-key`, `librechat-creds-key`, `librechat-creds-iv`,
-  `librechat-jwt-secret`, `librechat-jwt-refresh-secret` (Secret Manager,
-  `librechat-` prefix = names are project-scoped) map 1:1 to
-  `MONGO_URI`, `OPENROUTER_API_KEY`, `CREDS_KEY`, `CREDS_IV`,
-  `JWT_SECRET`, `JWT_REFRESH_SECRET` (env vars, fixed by LibreChat) across
-  `deploy.sh` and the README. Rename = edit both (and this entry).
+  `librechat-jwt-secret`, `librechat-jwt-refresh-secret`,
+  `librechat-pocketid-client-secret`, `librechat-pocketid-session-secret`
+  (Secret Manager, `librechat-` prefix = names are project-scoped) map 1:1 to
+  `MONGO_URI`, `OPENROUTER_API_KEY`, `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`,
+  `JWT_REFRESH_SECRET`, `OPENID_CLIENT_SECRET`, `OPENID_SESSION_SECRET`
+  (env vars, fixed by LibreChat) across `scripts/deploy.sh` and the README.
+  Rename = edit both (and this entry). See [Pocket ID sign-in](README.md#pocket-id-sign-in).
 - **Config is baked, not mounted:** `librechat.yaml` is `COPY`-ed into the
   image and config changes require a rebuild. This deployment does not use
   volume mounts.
