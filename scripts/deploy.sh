@@ -41,6 +41,7 @@ gcloud builds submit "$ROOT" \
   --quiet
 
 echo "==> Deploying '${SERVICE}' to Cloud Run (${GOOGLE_REGION})"
+# Preserve the Pocket ID client and session secrets when --set-secrets replaces the mappings.
 gcloud run deploy "$SERVICE" \
   --project "$GOOGLE_PROJECT_ID" \
   --region "$GOOGLE_REGION" \
@@ -58,7 +59,9 @@ CREDS_KEY=librechat-creds-key:latest,\
 CREDS_IV=librechat-creds-iv:latest,\
 JWT_SECRET=librechat-jwt-secret:latest,\
 JWT_REFRESH_SECRET=librechat-jwt-refresh-secret:latest,\
-OPENROUTER_API_KEY=librechat-openrouter-api-key:latest
+OPENROUTER_API_KEY=librechat-openrouter-api-key:latest,\
+OPENID_CLIENT_SECRET=librechat-pocketid-client-secret:latest,\
+OPENID_SESSION_SECRET=librechat-pocketid-session-secret:latest
 
 URL="$(gcloud run services describe "$SERVICE" \
   --project "$GOOGLE_PROJECT_ID" --region "$GOOGLE_REGION" \
