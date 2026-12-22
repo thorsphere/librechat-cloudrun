@@ -12,12 +12,13 @@ Stateless LibreChat deployment setup optimized for Google Cloud Run with externa
 
 Deploy LibreChat on Google Cloud Run with MongoDB Atlas for persistent state
 and OpenRouter for model access. Cloud Build builds the image from a pinned
-upstream release and bakes in `librechat.yaml`. Cloud Run reads the six app
-secrets from Secret Manager when an instance starts; keep their values out of
-Git and the build context.
+upstream release and bakes in `librechat.yaml`. Cloud Run reads the app secrets,
+including the two [Pocket ID](#pocket-id-sign-in) secrets, from Secret Manager
+when an instance starts. Keep their values out of Git and the build context.
 
 [Prerequisites](#prerequisites) · [One-time setup](#one-time-setup) ·
-[First deployment](#first-deployment) · [Day-2 operations](#day-2-operations) ·
+[First deployment](#first-deployment) · [Pocket ID sign-in](#pocket-id-sign-in) ·
+[Day-2 operations](#day-2-operations) ·
 [Atlas network hardening](#hardening-static-egress-to-mongodb-atlas)
 
 ---
@@ -30,7 +31,7 @@ Git and the build context.
 - **Cloud Run-native runtime**: `HOST=0.0.0.0`, `/health` startup probe, and
   exec-form `CMD` so SIGTERM reaches node for graceful shutdown.
 - **Secret-free configuration**: `librechat.yaml` uses `${ENV_VAR}`
-  interpolation; the six LibreChat secrets live only in GCP Secret Manager and
+  interpolation; runtime secrets live in GCP Secret Manager and
   are attached as env vars at deploy time.
 - **Stateless by design**: users and conversations persist in MongoDB Atlas;
   instance disks are ephemeral and disposable.
@@ -82,7 +83,9 @@ flowchart LR
 
 ## Environment variables
 
-Everything the deployment needs, in one place. **Actions** values live in the GitHub repository settings, **Cloud Run** values live in Secret Manager and are attached to the service by `scripts/deploy.sh`, and the rest is baked into the image.
+**Actions** values live in GitHub repository settings. `scripts/deploy.sh`
+maps **Cloud Run secrets** from Secret Manager; non-secret Pocket ID settings
+are configured separately on the Cloud Run service.
 
 ### GitHub Actions — repository variables
 
@@ -102,8 +105,8 @@ Everything the deployment needs, in one place. **Actions** values live in the Gi
 
 ### Cloud Run — runtime env vars (Secret Manager)
 
-`scripts/deploy.sh` maps these six secrets to runtime env vars. Create them in
-[step 4](#4-secret-manager-the-6-app-secrets). Secret Manager names use the
+`scripts/deploy.sh` maps all eight secrets below to runtime env vars. Create
+them in [step 4](#4-secret-manager). Secret Manager names use the
 project-scoped `librechat-` prefix; LibreChat's env var names stay unprefixed.
 
 | Env var | Secret name | Content |
@@ -114,6 +117,8 @@ project-scoped `librechat-` prefix; LibreChat's env var names stay unprefixed.
 | `CREDS_IV` | `librechat-creds-iv` | `openssl rand -hex 16` |
 | `JWT_SECRET` | `librechat-jwt-secret` | `openssl rand -hex 32` |
 | `JWT_REFRESH_SECRET` | `librechat-jwt-refresh-secret` | `openssl rand -hex 32` |
+| `OPENID_CLIENT_SECRET` | `librechat-pocketid-client-secret` | Client secret from the Pocket ID OIDC client |
+| `OPENID_SESSION_SECRET` | `librechat-pocketid-session-secret` | Separate random secret for LibreChat's OIDC session (`openssl rand -hex 32`) |
 
 For additional runtime settings, use `gcloud run services update` with
 `--update-env-vars` for plain values or `--update-secrets` for Secret Manager
@@ -274,7 +279,15 @@ repository and grant that account **Artifact Registry Writer** on the repository
 > This keeps the last ~5 deploys as Cloud Run rollback targets and auto-prunes
 > everything else.
 
-### 4. Secret Manager (the 6 app secrets)
+<a id="4-secret-manager-the-6-app-secrets"></a>
+
+### 4. Secret Manager
+
+Create all eight secrets before deploying with `scripts/deploy.sh`. The script
+always references both Pocket ID secrets, even if OIDC sign-in has not been
+enabled yet. Create the [Pocket ID OIDC client](#pocket-id-sign-in) first to
+obtain its client secret. On an existing deployment, create only missing
+secrets; do not regenerate existing credentials or signing secrets.
 
 | Secret | Content |
 |---|---|
@@ -284,6 +297,8 @@ repository and grant that account **Artifact Registry Writer** on the repository
 | `librechat-creds-iv` | `openssl rand -hex 16` |
 | `librechat-jwt-secret` | `openssl rand -hex 32` |
 | `librechat-jwt-refresh-secret` | `openssl rand -hex 32` |
+| `librechat-pocketid-client-secret` | Client secret from Pocket ID |
+| `librechat-pocketid-session-secret` | `openssl rand -hex 32` (generate separately from the JWT secrets) |
 
 Create each and add its first version:
 
@@ -302,12 +317,21 @@ create_secret librechat-creds-key          "$(openssl rand -hex 32)"
 create_secret librechat-creds-iv           "$(openssl rand -hex 16)"
 create_secret librechat-jwt-secret         "$(openssl rand -hex 32)"
 create_secret librechat-jwt-refresh-secret "$(openssl rand -hex 32)"
+
+# Read the Pocket ID client secret without echoing it or storing it in shell history.
+read -r -s -p 'Pocket ID OIDC client secret: ' pocketid_client_secret; printf '\n'
+# Store the provider-issued client secret and discard the temporary shell variable.
+create_secret librechat-pocketid-client-secret "$pocketid_client_secret"
+unset pocketid_client_secret
+# Generate a separate secret for LibreChat's OIDC session.
+create_secret librechat-pocketid-session-secret "$(openssl rand -hex 32)"
 ```
 
 Then let the **Cloud Run runtime service account** read them (it needs this to receive them as env vars — without it the service fails at startup):
 
 ```bash
-for s in librechat-mongo-uri librechat-openrouter-api-key librechat-creds-key librechat-creds-iv librechat-jwt-secret librechat-jwt-refresh-secret; do
+# Include both Pocket ID secrets in the runtime service account's per-secret grants.
+for s in librechat-mongo-uri librechat-openrouter-api-key librechat-creds-key librechat-creds-iv librechat-jwt-secret librechat-jwt-refresh-secret librechat-pocketid-client-secret librechat-pocketid-session-secret; do
   gcloud secrets add-iam-policy-binding "$s" --project "$GOOGLE_PROJECT_ID" \
     --member="serviceAccount:${PROJECT_NUM}-compute@developer.gserviceaccount.com" \
     --role="roles/secretmanager.secretAccessor"
@@ -319,13 +343,14 @@ Or manually in the **GCP Console** in two parts:
 **Create the secrets**: open *Secret Manager*,
 click **+ CREATE SECRET**, set the name (must match the table above, e.g.
 `librechat-mongo-uri`), paste the value, leave replication as *Google-managed* → **CREATE**.
-Repeat six times. For the four generated values, run `openssl rand -hex 32`
+Repeat for all eight secrets. For the five generated values, run `openssl rand -hex 32`
 (`-hex 16` for `librechat-creds-iv`) in a terminal and paste the output.
 
 **Grant access**: open each secret → *Permissions* tab → **+ GRANT ACCESS** →
 principal `PROJECT_NUM-compute@developer.gserviceaccount.com` → role
 **Secret Manager Secret Accessor** → **SAVE**. Repeat per secret (the CLI loop
-above does all six at once).
+above does all eight at once). If the Cloud Run service uses a custom runtime
+service account, grant access to that account instead.
 
 > **Don't be confused by "Editor (Legacy)"**
 >
@@ -499,6 +524,48 @@ When it finishes:
 
 ---
 
+## Pocket ID sign-in
+
+1. In Pocket ID, create a **confidential OIDC client** (leave **Public Client**
+  off). Register `https://chat.example.com/oauth/openid/callback`, replacing
+  `https://chat.example.com` with the actual LibreChat URL. If the final URL
+  is not known yet, update the callback after the first Cloud Run deployment.
+  For invite-only access, restrict the client to the intended Pocket ID group
+  before enabling OIDC registration.
+2. Before pushing a deployment change to `main` or running the workflow, make
+  sure both Pocket ID secrets from [step 4](#4-secret-manager) have enabled
+  versions and the Cloud Run runtime service account can read them.
+  `scripts/deploy.sh` injects them as `OPENID_CLIENT_SECRET` and
+  `OPENID_SESSION_SECRET` on every deployment. Do not put their values in
+  GitHub Actions or `librechat.yaml`.
+3. In **Cloud Run → LibreChat → Edit & deploy new revision → Variables &
+  Secrets**, set these **non-secret** runtime variables. If the current
+  revision does not yet have the two Pocket ID secret references, add them
+  there using the [runtime mappings](#cloud-run--runtime-env-vars-secret-manager).
+  The deploy script leaves plain runtime variables in place. These changes
+  require a new revision, not an image rebuild.
+
+  | Variable | Value |
+  |---|---|
+  | `DOMAIN_CLIENT` and `DOMAIN_SERVER` | LibreChat's HTTPS URL, without a trailing slash (e.g. `https://chat.example.com`) |
+  | `OPENID_ISSUER` | Exact `issuer` value from Pocket ID's `/.well-known/openid-configuration`, not the discovery URL itself |
+  | `OPENID_CLIENT_ID` | Client ID from Pocket ID |
+  | `OPENID_CALLBACK_URL` | `/oauth/openid/callback` |
+  | `OPENID_SCOPE` | `openid profile email` (one space-separated value, without quotes) |
+  | `OPENID_BUTTON_LABEL` | `Sign in with Pocket ID` |
+  | `ALLOW_SOCIAL_LOGIN` | `true` |
+  | `ALLOW_SOCIAL_REGISTRATION` | `true` to let authorized Pocket ID users create a LibreChat account on first sign-in |
+
+4. Test sign-in in a private browser window. Cloud Run must be able to reach
+  the Pocket ID issuer over HTTPS, and LibreChat's callback must remain
+  reachable without Cloud Run IAM authentication. `ALLOW_REGISTRATION=false`
+  can stay in place to block password sign-ups. Keep password login enabled
+  until you have verified admin access: LibreChat `v0.8.9` does not link an
+  existing password account to Pocket ID by matching its email address. For
+  Pocket ID–only login, set `ALLOW_EMAIL_LOGIN=false` after testing.
+
+---
+
 ## Day-2 operations
 
 **Rotate the OpenRouter key** — no rebuild needed:
@@ -516,8 +583,10 @@ Cloud Run reads `:latest` when each instance starts; already-running
 instances do not pick up changes. Verify the new revision is serving traffic
 and can call OpenRouter before revoking the old key.
 
-**Add another user** — repeat the open → sign up → close registration pair
-from *First deployment*; it flips on the next revision within seconds.
+**Add another user** — for Pocket ID, grant the user access to the OIDC client
+and allow first-time OIDC registration as described in [Pocket ID sign-in](#pocket-id-sign-in).
+For password accounts, repeat the open → sign up → close registration sequence
+from [First deployment](#first-deployment).
 
 **Change config or models** — edit `librechat.yaml`, push to `main`. CI rebuilds, since config is baked into the image.
 
