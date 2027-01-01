@@ -12,9 +12,11 @@
 # (ideally from Secret Manager). This file is baked into the image and
 # committed to git, so it must contain no secrets.
 
-# Configuration schema version (required). Should match the LibreChat release
-# built by the Dockerfile (see ARG LIBRECHAT_VERSION).
-version: 1.3.19
+# Configuration schema version (required) — not the LibreChat release tag.
+# When bumping ARG LIBRECHAT_VERSION in Dockerfile, update this only if the
+# target release expects a newer config schema version.
+# See librechat.example.yaml in github.com/LibreChat-AI/LibreChat
+version: 1.3.21
 
 # In-memory response cache, per Cloud Run instance.
 cache: true
