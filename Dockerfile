@@ -23,8 +23,8 @@ ARG NODE_IMAGE=node:24-alpine
 FROM ${NODE_IMAGE} AS build
 
 # Pin the LibreChat release to build. Override with:
-#   docker build --build-arg LIBRECHAT_VERSION=v0.8.9 .
-ARG LIBRECHAT_VERSION=v0.8.9
+#   docker build --build-arg LIBRECHAT_VERSION=v0.9.0 .
+ARG LIBRECHAT_VERSION=v0.9.0
 
 # Heap size (MB) for the frontend build; raise it if the Vite build OOMs.
 ARG NODE_MAX_OLD_SPACE_SIZE=4096
@@ -86,9 +86,12 @@ USER node
 # HOST must be 0.0.0.0 or the server only listens on loopback and Cloud Run
 # health checks fail. PORT: Cloud Run injects PORT (default 8080) and
 # LibreChat reads it; the default below only applies to local runs.
+# TRUST_PROXY=1 tells Express to trust Cloud Run's HTTPS reverse proxy hop
+# (LibreChat v0.9.0+ defaults to 0, breaking client IPs and OIDC over HTTPS).
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
-    PORT=8080
+    PORT=8080 \
+    TRUST_PROXY=1
 
 EXPOSE 8080
 
