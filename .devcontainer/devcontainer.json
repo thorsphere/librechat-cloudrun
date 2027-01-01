@@ -13,7 +13,8 @@
     "vscode": {
       "extensions": [
         "googlecloudtools.cloudcode",
-        "GitHub.vscode-github-actions"
+        "GitHub.vscode-github-actions",
+        "google.google-antigravity"
       ],
       "settings": {
         "git.autofetch": true
