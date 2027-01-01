@@ -133,6 +133,7 @@ replaces the service's secret mappings on each deploy.
 | `NODE_ENV` | `production` | runs LibreChat in production mode |
 | `HOST` | `0.0.0.0` | **required** — LibreChat defaults to `localhost`, which breaks Cloud Run health checks |
 | `PORT` | `8080` | default for local runs; Cloud Run injects its own `PORT` and LibreChat reads it |
+| `TRUST_PROXY` | `1` | **required** — trusts Cloud Run's HTTPS reverse proxy hop (needed for client IPs and OIDC callbacks; v0.9.0+ defaults to `0`) |
 
 ### Optional overrides for `scripts/deploy.sh`
 
@@ -590,7 +591,7 @@ from [First deployment](#first-deployment).
 
 **Change config or models** — edit `librechat.yaml`, push to `main`. CI rebuilds, since config is baked into the image.
 
-**Upgrade LibreChat** — bump `ARG LIBRECHAT_VERSION` in `Dockerfile` and set the matching `version:` in `librechat.yaml` (the config schema version must match the release), then push.
+**Upgrade LibreChat** — bump `ARG LIBRECHAT_VERSION` in `Dockerfile` and update `version:` in `librechat.yaml` only if the target release expects a newer config schema version (check `librechat.example.yaml` at that upstream tag), then push.
 
 **Logs**:
 
